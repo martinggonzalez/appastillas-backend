@@ -24,6 +24,7 @@ public class App {
     private final JdbcClient db;
     private final ObjectMapper json;
     @Value("${CLAVE}") String clave;
+    @Value("${CLAVE_CRON:}") String claveCron;
     @Value("${BREVO_API_KEY}") String brevoKey;
     @Value("${BREVO_REMITENTE}") String remitente;
     @Value("${AVISOS_PARA}") String[] destinatarios;
@@ -37,7 +38,11 @@ public class App {
     record Estado(long version, JsonNode datos) {}
 
     private void comprobar(String recibida) {
-        if (recibida == null || !MessageDigest.isEqual(recibida.getBytes(), clave.getBytes()))
+        comprobar(recibida, clave);
+    }
+
+    private void comprobar(String recibida, String esperada) {
+        if (recibida == null || esperada.isEmpty() || !MessageDigest.isEqual(recibida.getBytes(), esperada.getBytes()))
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
     }
 
@@ -67,7 +72,7 @@ public class App {
     // Lo llama un cron externo cada 10 minutos
     @PostMapping("/avisos/cron")
     String avisos(@RequestHeader(value = "X-Clave", required = false) String k) {
-        comprobar(k);
+        comprobar(k, claveCron); // solo vale la clave del cron, que no da acceso a los datos
         var ahora = ZonedDateTime.now(ZoneId.of("Europe/Madrid"));
         LocalDate hoy = ahora.toLocalDate(), manana = hoy.plusDays(1);
         String hora = String.format("%02d:%02d", ahora.getHour(), ahora.getMinute());
@@ -104,7 +109,7 @@ public class App {
                 }
                 int cada = m.path("cada").asInt();
                 double porDia = toma * (cada > 1 ? 1.0 / cada : m.path("dias").size() / 7.0);
-                if (porDia > 0) {
+                if (porDia > 0 && m.path("pausado").asText("").isEmpty()) {
                     double dias = Math.floor(m.path("quedan").asDouble() / porDia);
                     int duracion = m.path("duracion").asInt();
                     boolean llega = duracion > 0 && dias >= duracion - Math.max(0, desdeInicio(m, hoy));
@@ -126,6 +131,8 @@ public class App {
 
     private boolean activo(JsonNode m, LocalDate f) {
         long n = desdeInicio(m, f);
+        String pausado = m.path("pausado").asText("");
+        if (!pausado.isEmpty() && !f.isBefore(LocalDate.parse(pausado))) return false;
         int duracion = m.path("duracion").asInt(), cada = m.path("cada").asInt();
         if (n < 0 && (m.hasNonNull("inicio") || duracion > 0)) return false;
         if (duracion > 0 && n >= duracion) return false;
